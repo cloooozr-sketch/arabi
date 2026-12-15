@@ -200,6 +200,7 @@ $('btnShare').onclick = async () => {
   try {
     stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 10, displaySurface: 'window' }, audio: false });
     video.srcObject = stream; await video.play();
+    try { imageCapture = 'ImageCapture' in window ? new ImageCapture(stream.getVideoTracks()[0]) : null; } catch { imageCapture = null; }
     stream.getVideoTracks()[0].addEventListener('ended', () => { if (running) toggleRun(); $('empty').classList.remove('hidden'); $('btnRun').disabled = true; });
     $('empty').classList.add('hidden'); $('btnRun').disabled = false; content = null;
     log('');
@@ -225,12 +226,21 @@ function findContent(c) {
   return { x: l, y: t, w: r - l + 1, h: b - t + 1 };
 }
 
+// Frames are scaled down to at most 1280px wide: Windows OCR is much faster and game text stays readable.
 const frame = document.createElement('canvas');
-function grab() {
-  const vw = video.videoWidth, vh = video.videoHeight;
+const MAX_W = 1280;
+// Frames come straight from the shared stream (ImageCapture), which keeps working when this page is hidden.
+let imageCapture = null;
+async function grab() {
+  let src = video, vw = video.videoWidth, vh = video.videoHeight, bmp = null;
+  if (imageCapture) {
+    try { bmp = await imageCapture.grabFrame(); src = bmp; vw = bmp.width; vh = bmp.height; } catch {}
+  }
   if (!vw) return null;
-  if (frame.width !== vw || frame.height !== vh) { frame.width = vw; frame.height = vh; content = null; }
-  frame.getContext('2d', { willReadFrequently: true }).drawImage(video, 0, 0);
+  const sc = Math.min(1, MAX_W / vw), fw = Math.round(vw * sc), fh = Math.round(vh * sc);
+  if (frame.width !== fw || frame.height !== fh) { frame.width = fw; frame.height = fh; content = null; }
+  frame.getContext('2d', { willReadFrequently: true }).drawImage(src, 0, 0, fw, fh);
+  if (bmp && bmp.close) bmp.close();
   return frame;
 }
 
@@ -359,13 +369,21 @@ function mergeLines(lines) {
 }
 
 // ================= main loop =================
-let running = false, wakeLock = null, pendingSeen = new Map(), inflight = false, lastSceneSig = '', lastSceneAt = 0;
+let running = false, wakeLock = null, inflight = 0, lastSceneSig = '', lastSceneAt = 0;
+
+// Chrome slows down timers on pages that are hidden or covered by other windows (e.g. behind Remote Play).
+// Timers inside a Web Worker keep their speed, so the loop waits on the worker instead.
+const ticker = new Worker(URL.createObjectURL(new Blob(
+  ['onmessage = e => setTimeout(() => postMessage(e.data), e.data.ms);'], { type: 'text/javascript' })));
+const waiting = new Map(); let tickId = 0;
+ticker.onmessage = e => { const r = waiting.get(e.data.id); if (r) { waiting.delete(e.data.id); r(); } };
+const sleep = ms => new Promise(r => { const id = ++tickId; waiting.set(id, r); ticker.postMessage({ id, ms }); });
 let shown = [];       // blocks currently shown on the TV
 let aiBusy = false, lastAi = 0;
 
 async function stepFast() {
-  const f = grab(); if (!f) return;
-  if (!content || Math.random() < 0.02) content = findContent(f);
+  const f = await grab(); if (!f) return;
+  if (!content || Math.random() < 0.01) content = findContent(f);
   const t0 = performance.now();
   let raw;
   try { raw = await detector.detect(f); } catch (e) { log('خطأ في القراءة: ' + e.message); return; }
@@ -379,21 +397,22 @@ async function stepFast() {
   const blocks = mergeLines(lines).filter(b => looksLikeText(b.text));
 
   const visible = [], toTranslate = [];
-  const nowSeen = new Map();
   for (const b of blocks) {
     const key = norm(b.text); if (!key) continue;
     const hit = lookup(key);
     if (hit) { if (hit.ar) visible.push({ ...b, ar: hit.ar, key: hit.key }); continue; }
-    const count = (pendingSeen.get(key) || 0) + 1; nowSeen.set(key, count);
-    if (count >= 2) toTranslate.push({ key, text: b.text }); // seen twice in a row: text is stable, not mid-fade
+    if (!inProgress.has(key)) toTranslate.push({ key, text: b.text });
   }
-  pendingSeen = nowSeen;
   pushScene(visible);
-  if (toTranslate.length && !inflight) translatePending(toTranslate.slice(0, 12));
+  // Translate new text straight away; up to 3 requests at once.
+  if (toTranslate.length && inflight < 3 && Date.now() >= pauseUntil) translatePending(toTranslate.slice(0, 12));
 }
 
+const inProgress = new Set();
+let pauseUntil = 0;
 async function translatePending(items) {
-  inflight = true; const t0 = performance.now();
+  items.forEach(i => inProgress.add(i.key));
+  inflight++; const t0 = performance.now();
   try {
     const ars = await translateBatch(items.map(i => i.text));
     items.forEach((it, i) => {
@@ -403,13 +422,13 @@ async function translatePending(items) {
     $('sTr').textContent = Math.round(performance.now() - t0) + 'ms'; log('');
   } catch (e) {
     log(e.status === 429 ? 'وصلت الحد المجاني لكل الموديلات، أحاول بعد شوي' : 'خطأ في الترجمة: ' + e.message);
-    await new Promise(r => setTimeout(r, e.status === 429 ? 10000 : 2000));
-  } finally { inflight = false; }
+    pauseUntil = Date.now() + (e.status === 429 ? 10000 : 2000);
+  } finally { inflight--; items.forEach(i => inProgress.delete(i.key)); }
 }
 
 async function stepAi() {
   if (aiBusy || Date.now() - lastAi < 2500) return;
-  const f = grab(); if (!f) return;
+  const f = await grab(); if (!f) return;
   if (!content || Math.random() < 0.1) content = findContent(f);
   const C = content, c = document.createElement('canvas');
   const sc = Math.min(1, 1280 / C.w); c.width = Math.round(C.w * sc); c.height = Math.round(C.h * sc);
@@ -466,8 +485,8 @@ async function loop() {
   while (running) {
     const t = performance.now();
     try { if (ocrMode === 'fast') await stepFast(); else await stepAi(); } catch (e) { log('خطأ: ' + e.message); }
-    const wait = Math.max(0, (ocrMode === 'fast' ? 350 : 300) - (performance.now() - t));
-    await new Promise(r => setTimeout(r, wait));
+    const wait = Math.max(10, (ocrMode === 'fast' ? 200 : 300) - (performance.now() - t));
+    await sleep(wait);
   }
 }
 async function toggleRun() {
