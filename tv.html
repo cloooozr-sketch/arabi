@@ -76,10 +76,10 @@
 
   // ---------- Pairing code (kept between sessions) ----------
   var code = null;
-  try { code = window.localStorage.getItem("arabi_code"); } catch (e) {}
+  try { code = window.localStorage.getItem("arabitv_code"); } catch (e) {}
   if (!code || !/^\d{6}$/.test(code)) {
     code = String(Math.floor(100000 + Math.random() * 900000));
-    try { window.localStorage.setItem("arabi_code", code); } catch (e) {}
+    try { window.localStorage.setItem("arabitv_code", code); } catch (e) {}
   }
   document.getElementById("codeNum").innerHTML = code;
   var TOPIC = "arabi-tv/" + code;
@@ -92,7 +92,7 @@
   var hideTimer = null, toastTimer = null;
   var cfg = { size: 44, pos: 7, bg: 0.75, hold: 15 };
   try {
-    var saved = JSON.parse(window.localStorage.getItem("arabi_cfg") || "null");
+    var saved = JSON.parse(window.localStorage.getItem("arabitv_cfg") || "null");
     if (saved) { for (var k in saved) { cfg[k] = saved[k]; } }
   } catch (e) {}
 
@@ -135,7 +135,7 @@
       if (msg.pos !== undefined) { cfg.pos = msg.pos; }
       if (msg.bg !== undefined) { cfg.bg = msg.bg; }
       if (msg.hold) { cfg.hold = msg.hold; }
-      try { window.localStorage.setItem("arabi_cfg", JSON.stringify(cfg)); } catch (e) {}
+      try { window.localStorage.setItem("arabitv_cfg", JSON.stringify(cfg)); } catch (e) {}
       applyCfg();
       if (msg.preview) { showSub("هذا مثال على شكل الترجمة"); }
     }
