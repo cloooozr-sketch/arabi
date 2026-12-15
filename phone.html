@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>عربي - الجوال</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700&display=swap">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+<style>
+  :root { --bg:#0e1117; --card:#171b24; --line:#2a3040; --text:#e8ebf2; --muted:#8b93a7; --acc:#2f9e62; --warn:#d9822b; --bad:#d64545; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:"Tajawal",-apple-system,Tahoma,sans-serif; font-size:16px;
+         padding: env(safe-area-inset-top) 0 env(safe-area-inset-bottom); }
+  header { padding:14px 16px 4px; display:flex; align-items:center; justify-content:space-between; }
+  header h1 { font-size:20px; margin:0; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--bad); display:inline-block; margin-inline-start:6px; }
+  .dot.on { background:var(--acc); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; margin:10px 12px; padding:14px; }
+  .card h2 { font-size:15px; margin:0 0 10px; color:var(--muted); font-weight:500; }
+  label { display:block; font-size:14px; color:var(--muted); margin:10px 0 4px; }
+  input, select { width:100%; background:#0b0e14; color:var(--text); border:1px solid var(--line); border-radius:10px; padding:11px 12px; font-size:16px; font-family:inherit; }
+  input.code { letter-spacing:6px; text-align:center; font-size:22px; direction:ltr; }
+  .row { display:flex; gap:8px; }
+  .row > * { flex:1; }
+  button { font-family:inherit; font-size:16px; border:0; border-radius:10px; padding:12px; color:#fff; background:#2b3446; width:100%; margin-top:10px; }
+  button.primary { background:var(--acc); font-weight:700; }
+  button.stop { background:var(--bad); font-weight:700; }
+  button:disabled { opacity:.5; }
+  #camWrap { position:relative; width:100%; background:#000; border-radius:10px; overflow:hidden; touch-action:none; }
+  #cam { width:100%; display:block; }
+  #overlay { position:absolute; inset:0; width:100%; height:100%; }
+  .hint { font-size:13px; color:var(--muted); margin-top:6px; line-height:1.6; }
+  #out { font-size:24px; line-height:1.6; min-height:2.2em; font-weight:700; }
+  #outEn { direction:ltr; text-align:left; color:var(--muted); font-size:14px; margin-top:6px; min-height:1.2em; }
+  #log { font-size:13px; color:var(--muted); margin-top:8px; min-height:1.2em; }
+  .stats { display:flex; gap:12px; font-size:13px; color:var(--muted); margin-top:6px; }
+  details summary { cursor:pointer; color:var(--muted); font-size:14px; }
+  .hidden { display:none !important; }
+  a { color:#6fb6ff; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ترجمة اللعبة للعربي</h1>
+  <div id="conn" style="font-size:13px;color:var(--muted)">التلفزيون<span class="dot" id="connDot"></span></div>
+</header>
+
+<div class="card" id="setupCard">
+  <h2>١. الربط</h2>
+  <label>رمز التلفزيون (٦ أرقام)</label>
+  <input id="code" class="code" inputmode="numeric" maxlength="6" placeholder="000000">
+  <label>مفتاح Gemini</label>
+  <input id="key" type="password" autocomplete="off" placeholder="AIza...">
+  <div class="hint">المفتاح يتحفظ في جوالك بس. تطلعه مجانًا من <a href="https://aistudio.google.com/apikey" target="_blank">aistudio.google.com</a></div>
+  <div class="row">
+    <button id="btnTest">تجربة الربط</button>
+    <button id="btnSave">حفظ</button>
+  </div>
+</div>
+
+<div class="card">
+  <h2>٢. الكاميرا وحدود الترجمة</h2>
+  <div id="camWrap">
+    <video id="cam" playsinline muted autoplay></video>
+    <canvas id="overlay"></canvas>
+  </div>
+  <div class="hint">وجّه الجوال على التلفزيون، وارسم بإصبعك مستطيل حول مكان الترجمة الإنجليزية (أسفل الشاشة غالبًا).</div>
+  <button id="btnCam">تشغيل الكاميرا</button>
+</div>
+
+<div class="card">
+  <h2>٣. الترجمة</h2>
+  <div id="out">—</div>
+  <div id="outEn"></div>
+  <div class="stats"><span>ترجمات: <b id="nOk">0</b></span><span>تخطّي: <b id="nSkip">0</b></span><span id="modelName"></span></div>
+  <div id="log"></div>
+  <button id="btnRun" class="primary" disabled>ابدأ الترجمة</button>
+  <button id="btnNow" disabled>ترجم الحين</button>
+</div>
+
+<div class="card">
+  <details>
+    <summary>إعدادات</summary>
+    <label>اللهجة</label>
+    <select id="dialect">
+      <option value="saudi">عامية سعودية</option>
+      <option value="gulf">عامية خليجية</option>
+      <option value="msa">فصحى</option>
+    </select>
+    <label>حجم الخط على التلفزيون: <span id="sizeV"></span></label>
+    <input id="size" type="range" min="26" max="80" step="2">
+    <label>مكان الترجمة (من تحت): <span id="posV"></span>%</label>
+    <input id="pos" type="range" min="0" max="85" step="1">
+    <label>تعتيم الخلفية: <span id="bgV"></span></label>
+    <input id="bg" type="range" min="0" max="1" step="0.05">
+    <button id="btnCfg">طبّق على التلفزيون</button>
+    <label>أقل وقت بين ترجمتين (ثواني)</label>
+    <input id="gap" type="number" min="1" max="20" step="0.5">
+    <label>حساسية تغيّر النص (أقل = أحسّ)</label>
+    <input id="sens" type="range" min="0.005" max="0.08" step="0.005">
+    <label>موديل Gemini (اتركه فاضي للاختيار التلقائي)</label>
+    <input id="model" placeholder="تلقائي" style="direction:ltr">
+  </details>
+</div>
+
+<script>
+// ---------------- storage ----------------
+const S = {
+  get(k, d) { try { const v = localStorage.getItem('arabi_' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('arabi_' + k, JSON.stringify(v)); } catch {} }
+};
+const $ = id => document.getElementById(id);
+const log = t => { $('log').textContent = t; };
+
+const st = {
+  code: S.get('code', ''), key: S.get('key', ''), rect: S.get('rect', null),
+  dialect: S.get('dialect', 'saudi'), size: S.get('size', 44), pos: S.get('pos', 7), bg: S.get('bg', 0.75),
+  gap: S.get('gap', 4), sens: S.get('sens', 0.02), model: S.get('model', '')
+};
+$('code').value = st.code; $('key').value = st.key; $('dialect').value = st.dialect;
+$('size').value = st.size; $('pos').value = st.pos; $('bg').value = st.bg;
+$('gap').value = st.gap; $('sens').value = st.sens; $('model').value = st.model;
+function showVals() { $('sizeV').textContent = $('size').value; $('posV').textContent = $('pos').value; $('bgV').textContent = $('bg').value; }
+showVals();
+['size','pos','bg'].forEach(id => $(id).addEventListener('input', showVals));
+['dialect','gap','sens','model'].forEach(id => $(id).addEventListener('change', () => {
+  st[id] = id === 'gap' || id === 'sens' ? parseFloat($(id).value) : $(id).value.trim(); S.set(id, st[id]);
+  if (id === 'model') chosenModel = null;
+}));
+
+// ---------------- MQTT relay ----------------
+const BROKERS = [
+  { host: 'broker.hivemq.com', port: 8884, path: '/mqtt' },
+  { host: 'broker.emqx.io', port: 8084, path: '/mqtt' }
+];
+const clients = [];
+function upCount() { return clients.filter(c => c.up).length; }
+function updDot() { $('connDot').classList.toggle('on', upCount() > 0); }
+function connectBroker(b) {
+  const c = { up: false, client: new Paho.MQTT.Client(b.host, b.port, b.path, 'arabiph_' + Math.floor(Math.random() * 1e9)) };
+  c.client.onConnectionLost = () => { c.up = false; updDot(); setTimeout(() => reconnect(c), 3000); };
+  clients.push(c);
+  reconnect(c);
+}
+function reconnect(c) {
+  try {
+    c.client.connect({
+      useSSL: true, timeout: 10, keepAliveInterval: 30, cleanSession: true,
+      onSuccess: () => { c.up = true; updDot(); },
+      onFailure: () => setTimeout(() => reconnect(c), 5000)
+    });
+  } catch { setTimeout(() => reconnect(c), 5000); }
+}
+BROKERS.forEach(connectBroker);
+
+let msgSeq = 0;
+function send(obj) {
+  if (!/^\d{6}$/.test(st.code)) { log('اكتب رمز التلفزيون أول'); return false; }
+  obj.id = Date.now().toString(36) + '-' + (msgSeq++);
+  const payload = JSON.stringify(obj);
+  let sent = 0;
+  for (const c of clients) {
+    if (!c.up) continue;
+    try { const m = new Paho.MQTT.Message(payload); m.destinationName = 'arabi-tv/' + st.code; m.qos = 0; c.client.send(m); sent++; } catch {}
+  }
+  if (!sent) log('ما فيه اتصال بالسيرفر، تأكد من النت');
+  return sent > 0;
+}
+
+$('btnSave').onclick = () => {
+  st.code = $('code').value.trim(); st.key = $('key').value.trim();
+  S.set('code', st.code); S.set('key', st.key); log('انحفظ ✓');
+  send({ t: 'hello' });
+};
+$('btnTest').onclick = () => {
+  st.code = $('code').value.trim(); S.set('code', st.code);
+  if (send({ t: 'test' })) log('انرسلت رسالة تجربة، لازم تطلع على التلفزيون');
+};
+$('btnCfg').onclick = () => {
+  st.size = +$('size').value; st.pos = +$('pos').value; st.bg = +$('bg').value;
+  S.set('size', st.size); S.set('pos', st.pos); S.set('bg', st.bg);
+  if (send({ t: 'cfg', size: st.size, pos: st.pos, bg: st.bg, preview: true })) log('انرسلت الإعدادات');
+};
+
+// ---------------- camera + rectangle ----------------
+const video = $('cam'), overlay = $('overlay'), octx = overlay.getContext('2d');
+let stream = null;
+$('btnCam').onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }
+    });
+    video.srcObject = stream; await video.play();
+    $('btnCam').classList.add('hidden');
+    $('btnRun').disabled = false; $('btnNow').disabled = false;
+    requestAnimationFrame(drawOverlay);
+  } catch (e) { log('ما قدرت أشغّل الكاميرا: ' + e.message); }
+};
+function drawOverlay() {
+  const w = overlay.clientWidth, h = overlay.clientHeight;
+  if (overlay.width !== w || overlay.height !== h) { overlay.width = w; overlay.height = h; }
+  octx.clearRect(0, 0, w, h);
+  const r = st.rect;
+  if (r) {
+    octx.fillStyle = 'rgba(0,0,0,0.45)';
+    octx.fillRect(0, 0, w, h);
+    octx.clearRect(r.x * w, r.y * h, r.w * w, r.h * h);
+    octx.strokeStyle = running ? '#2f9e62' : '#ffd24a'; octx.lineWidth = 3;
+    octx.strokeRect(r.x * w, r.y * h, r.w * w, r.h * h);
+  }
+  requestAnimationFrame(drawOverlay);
+}
+let dragStart = null;
+function pt(e) { const b = overlay.getBoundingClientRect(); const t = e.touches ? e.touches[0] : e;
+  return { x: Math.min(1, Math.max(0, (t.clientX - b.left) / b.width)), y: Math.min(1, Math.max(0, (t.clientY - b.top) / b.height)) }; }
+function onDown(e) { e.preventDefault(); dragStart = pt(e); }
+function onMove(e) { if (!dragStart) return; e.preventDefault(); const p = pt(e);
+  st.rect = { x: Math.min(dragStart.x, p.x), y: Math.min(dragStart.y, p.y), w: Math.abs(p.x - dragStart.x), h: Math.abs(p.y - dragStart.y) }; }
+function onUp() { if (!dragStart) return; dragStart = null;
+  if (st.rect && st.rect.w > 0.05 && st.rect.h > 0.02) { S.set('rect', st.rect); lastSig = null; log('انحفظ مكان الترجمة ✓'); } }
+overlay.addEventListener('touchstart', onDown, { passive: false });
+overlay.addEventListener('touchmove', onMove, { passive: false });
+overlay.addEventListener('touchend', onUp);
+overlay.addEventListener('mousedown', onDown); overlay.addEventListener('mousemove', onMove); window.addEventListener('mouseup', onUp);
+
+// crop the selected area from the camera frame
+function crop(maxW) {
+  const r = st.rect || { x: 0, y: 0.7, w: 1, h: 0.3 };
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw) return null;
+  const sx = r.x * vw, sy = r.y * vh, sw = r.w * vw, sh = r.h * vh;
+  const scale = Math.min(1, maxW / sw);
+  const c = document.createElement('canvas');
+  c.width = Math.max(1, Math.round(sw * scale)); c.height = Math.max(1, Math.round(sh * scale));
+  c.getContext('2d').drawImage(video, sx, sy, sw, sh, 0, 0, c.width, c.height);
+  return c;
+}
+
+// small mask of bright pixels (subtitle text is white) to detect changes cheaply
+const SW = 160, SH = 40;
+const sigCanvas = document.createElement('canvas'); sigCanvas.width = SW; sigCanvas.height = SH;
+const sigCtx = sigCanvas.getContext('2d', { willReadFrequently: true });
+function signature() {
+  const r = st.rect || { x: 0, y: 0.7, w: 1, h: 0.3 };
+  const vw = video.videoWidth, vh = video.videoHeight; if (!vw) return null;
+  sigCtx.drawImage(video, r.x * vw, r.y * vh, r.w * vw, r.h * vh, 0, 0, SW, SH);
+  const d = sigCtx.getImageData(0, 0, SW, SH).data;
+  let max = 0; const g = new Uint8Array(SW * SH);
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) { const v = (d[i] * 3 + d[i + 1] * 6 + d[i + 2]) / 10; g[j] = v; if (v > max) max = v; }
+  const thr = Math.max(150, max * 0.82);
+  const m = new Uint8Array(SW * SH); let on = 0;
+  for (let j = 0; j < g.length; j++) { if (g[j] >= thr) { m[j] = 1; on++; } }
+  return { m, on };
+}
+function diff(a, b) { if (!a || !b) return 1; let n = 0; for (let i = 0; i < a.m.length; i++) if (a.m[i] !== b.m[i]) n++; return n / a.m.length; }
+
+// ---------------- Gemini ----------------
+let chosenModel = null;
+async function pickModel() {
+  if (st.model) return st.model;
+  if (chosenModel) return chosenModel;
+  try {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': st.key } });
+    const j = await r.json();
+    const names = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace('models/', ''));
+    const ver = n => { const m = /^gemini-(\d+(?:\.\d+)?)-/.exec(n); return m ? parseFloat(m[1]) : 0; };
+    const pick = re => names.filter(n => re.test(n)).sort((a, b) => ver(b) - ver(a))[0];
+    chosenModel = pick(/^gemini-[\d.]+-flash-lite$/) || pick(/^gemini-[\d.]+-flash$/) || pick(/^gemini-[\d.]+-flash-lite/) || pick(/^gemini-[\d.]+-flash/) || 'gemini-2.5-flash-lite';
+  } catch { chosenModel = 'gemini-2.5-flash-lite'; }
+  $('modelName').textContent = chosenModel;
+  return chosenModel;
+}
+
+const DIALECTS = {
+  saudi: 'Saudi colloquial Arabic (natural everyday Saudi dialect, like a Saudi gamer would speak)',
+  gulf: 'Gulf colloquial Arabic (Khaleeji)',
+  msa: 'Modern Standard Arabic (فصحى), simple and natural like professional game subtitles'
+};
+const history = [];
+async function translate(canvas) {
+  const model = await pickModel();
+  const b64 = canvas.toDataURL('image/jpeg', 0.8).split(',')[1];
+  const prompt =
+`This is a photo of part of a TV screen while someone plays a video game (Grand Theft Auto). It should contain the game's English subtitle line(s).
+1. Read ONLY the English subtitle/dialogue text exactly. Ignore HUD, menus, button prompts, signs and blurry background. If there is no readable subtitle, use an empty string.
+2. Translate it into ${DIALECTS[st.dialect] || DIALECTS.saudi}. Keep the tone (jokes, slang, anger). If a line starts with a speaker name like "LUCIA:", write the name in Arabic letters followed by a colon. Keep it short enough to read quickly.
+Previous lines for context (do not translate them again): ${JSON.stringify(history.slice(-3))}
+Reply with JSON only: {"en": "...", "ar": "..."}`;
+  const body = {
+    contents: [{ role: 'user', parts: [{ inline_data: { mime_type: 'image/jpeg', data: b64 } }, { text: prompt }] }],
+    generationConfig: { temperature: 0.2, responseMimeType: 'application/json' }
+  };
+  const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': st.key }, body: JSON.stringify(body)
+  });
+  if (r.status === 429) { const e = new Error('rate'); e.rate = true; throw e; }
+  if (r.status === 404) { chosenModel = null; throw new Error('الموديل مو متوفر، بجرب غيره'); }
+  const j = await r.json();
+  if (!r.ok) throw new Error((j.error && j.error.message) || ('HTTP ' + r.status));
+  let txt = ((j.candidates || [])[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
+  txt = txt.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+  const o = JSON.parse(txt);
+  return { en: (o.en || '').trim(), ar: (o.ar || '').trim() };
+}
+
+// ---------------- main loop ----------------
+let running = false, busy = false, lastSig = null, prevSig = null, lastCall = 0, pauseUntil = 0;
+let lastEn = '', shownEmpty = true, nOk = 0, nSkip = 0, wakeLock = null;
+const norm = s => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+
+async function doTranslate(force) {
+  if (busy) return;
+  if (!st.key) { log('حط مفتاح Gemini واضغط حفظ'); return; }
+  const c = crop(1024); if (!c) return;
+  busy = true; lastCall = Date.now();
+  const sigAtSend = signature();
+  try {
+    const res = await translate(c);
+    lastSig = sigAtSend;
+    if (!res.en) {
+      if (!shownEmpty) { send({ t: 'clear' }); shownEmpty = true; }
+      $('out').textContent = '—'; $('outEn').textContent = ''; lastEn = '';
+      log('ما فيه ترجمة ظاهرة');
+    } else if (!force && norm(res.en) === norm(lastEn)) {
+      nSkip++; $('nSkip').textContent = nSkip; log('نفس الجملة، ما أرسلتها');
+    } else {
+      lastEn = res.en; shownEmpty = false; nOk++; $('nOk').textContent = nOk;
+      history.push(res.en); if (history.length > 6) history.shift();
+      $('out').textContent = res.ar; $('outEn').textContent = res.en;
+      send({ t: 'sub', ar: res.ar, en: res.en });
+      log('');
+    }
+  } catch (e) {
+    if (e.rate) { pauseUntil = Date.now() + 15000; log('وصلت حد الطلبات المجاني، بوقف ١٥ ثانية وأكمل'); }
+    else log('خطأ: ' + e.message);
+  } finally { busy = false; }
+}
+
+function tick() {
+  if (!running) return;
+  const now = Date.now();
+  if (!busy && now >= pauseUntil) {
+    const s = signature();
+    if (s) {
+      const changed = diff(s, lastSig) > st.sens;          // differs from last translated frame
+      const stable = diff(s, prevSig) < st.sens * 0.6;     // finished fading in
+      if (changed && stable && now - lastCall >= st.gap * 1000) doTranslate(false);
+      prevSig = s;
+    }
+  }
+  setTimeout(tick, 400);
+}
+
+$('btnRun').onclick = async () => {
+  running = !running;
+  $('btnRun').textContent = running ? 'إيقاف' : 'ابدأ الترجمة';
+  $('btnRun').className = running ? 'stop' : 'primary';
+  if (running) {
+    st.key = $('key').value.trim(); st.code = $('code').value.trim(); S.set('key', st.key); S.set('code', st.code);
+    lastSig = null; prevSig = null; send({ t: 'hello' });
+    try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+    pickModel(); tick();
+  } else {
+    try { await wakeLock?.release(); } catch {}
+    send({ t: 'clear' }); shownEmpty = true;
+  }
+};
+$('btnNow').onclick = () => doTranslate(true);
+document.addEventListener('visibilitychange', async () => {
+  if (running && document.visibilityState === 'visible') { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} }
+});
+</script>
+</body>
+</html>

@@ -1,0 +1,202 @@
+<!DOCTYPE html>
+<html lang="ar">
+<head>
+<meta charset="utf-8">
+<title>Arabi TV</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Tajawal:wght@500;700&display=swap">
+<style>
+  html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #000; }
+  body { font-family: "Tajawal", "LG Smart UI", Tahoma, Arial, sans-serif; }
+  #hdmi { position: absolute; left: 0; top: 0; width: 100%; height: 100%; background: #000; }
+  #sub {
+    position: absolute; left: 50%; bottom: 7%;
+    -webkit-transform: translateX(-50%); transform: translateX(-50%);
+    max-width: 86%; padding: 0.25em 0.7em; border-radius: 0.3em;
+    color: #fff; text-align: center; direction: rtl; line-height: 1.45;
+    font-size: 44px; font-weight: 700;
+    background: rgba(0, 0, 0, 0.75);
+    text-shadow: 0 0 4px #000, 0 2px 3px #000;
+    display: none; white-space: pre-line;
+  }
+  #code {
+    position: absolute; top: 5%; right: 4%;
+    direction: rtl; color: #fff; text-align: center;
+    background: rgba(10, 10, 20, 0.85); border: 2px solid rgba(255, 255, 255, 0.25);
+    padding: 22px 34px; border-radius: 18px;
+  }
+  #code .t { font-size: 26px; opacity: 0.8; }
+  #code .n { font-size: 72px; font-weight: 700; letter-spacing: 10px; direction: ltr; margin: 6px 0; }
+  #code .s { font-size: 20px; opacity: 0.6; }
+  #toast {
+    position: absolute; top: 5%; left: 50%;
+    -webkit-transform: translateX(-50%); transform: translateX(-50%);
+    background: #1f8f4e; color: #fff; direction: rtl;
+    font-size: 30px; padding: 12px 28px; border-radius: 12px; display: none;
+  }
+</style>
+<script type="text/javascript" src="//msx.benzac.de/js/tvx-plugin.min.js"></script>
+<script type="text/javascript" src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+</head>
+<body>
+<video id="hdmi" autoplay></video>
+<div id="sub"></div>
+<div id="code">
+  <div class="t">رمز الربط</div>
+  <div class="n" id="codeNum">------</div>
+  <div class="s" id="status">جاري الاتصال...</div>
+</div>
+<div id="toast"></div>
+
+<script type="text/javascript">
+(function () {
+  // ES5 only: older LG webOS browsers do not support newer syntax.
+  var BROKERS = [
+    { host: "broker.hivemq.com", port: 8884, path: "/mqtt" },
+    { host: "broker.emqx.io", port: 8084, path: "/mqtt" }
+  ];
+
+  function param(name) {
+    var m = new RegExp("[?&]" + name + "=([^&]*)").exec(window.location.search);
+    return m ? decodeURIComponent(m[1]) : null;
+  }
+
+  // ---------- HDMI input (LG webOS) ----------
+  var hdmiNo = parseInt(param("hdmi") || "1", 10) || 1;
+  var video = document.getElementById("hdmi");
+  try {
+    var src = document.createElement("source");
+    src.setAttribute("src", "ext://hdmi:" + hdmiNo);
+    src.setAttribute("type", "service/webos-external");
+    video.appendChild(src);
+    video.load();
+    var p = video.play();
+    if (p && p["catch"]) { p["catch"](function () {}); }
+  } catch (e) {}
+
+  // ---------- Pairing code (kept between sessions) ----------
+  var code = null;
+  try { code = window.localStorage.getItem("arabi_code"); } catch (e) {}
+  if (!code || !/^\d{6}$/.test(code)) {
+    code = String(Math.floor(100000 + Math.random() * 900000));
+    try { window.localStorage.setItem("arabi_code", code); } catch (e) {}
+  }
+  document.getElementById("codeNum").innerHTML = code;
+  var TOPIC = "arabi-tv/" + code;
+
+  // ---------- Subtitle display ----------
+  var subEl = document.getElementById("sub");
+  var codeEl = document.getElementById("code");
+  var statusEl = document.getElementById("status");
+  var toastEl = document.getElementById("toast");
+  var hideTimer = null, toastTimer = null;
+  var cfg = { size: 44, pos: 7, bg: 0.75, hold: 15 };
+  try {
+    var saved = JSON.parse(window.localStorage.getItem("arabi_cfg") || "null");
+    if (saved) { for (var k in saved) { cfg[k] = saved[k]; } }
+  } catch (e) {}
+
+  function applyCfg() {
+    subEl.style.fontSize = cfg.size + "px";
+    subEl.style.bottom = cfg.pos + "%";
+    subEl.style.background = "rgba(0,0,0," + cfg.bg + ")";
+  }
+  applyCfg();
+
+  function showSub(text) {
+    if (!text) { subEl.style.display = "none"; return; }
+    subEl.textContent = text;
+    subEl.style.display = "block";
+    if (hideTimer) { clearTimeout(hideTimer); }
+    hideTimer = setTimeout(function () { subEl.style.display = "none"; }, cfg.hold * 1000);
+  }
+
+  function toast(text) {
+    toastEl.textContent = text;
+    toastEl.style.display = "block";
+    if (toastTimer) { clearTimeout(toastTimer); }
+    toastTimer = setTimeout(function () { toastEl.style.display = "none"; }, 4000);
+  }
+
+  var seen = {};
+  function handle(raw) {
+    var msg;
+    try { msg = JSON.parse(raw); } catch (e) { return; }
+    if (!msg || !msg.t) { return; }
+    if (msg.id) {
+      if (seen[msg.id]) { return; } // same message from the second broker
+      seen[msg.id] = 1;
+    }
+    codeEl.style.display = "none";
+    if (msg.t === "sub") { showSub(msg.ar || ""); }
+    else if (msg.t === "clear") { showSub(""); }
+    else if (msg.t === "cfg") {
+      if (msg.size) { cfg.size = msg.size; }
+      if (msg.pos !== undefined) { cfg.pos = msg.pos; }
+      if (msg.bg !== undefined) { cfg.bg = msg.bg; }
+      if (msg.hold) { cfg.hold = msg.hold; }
+      try { window.localStorage.setItem("arabi_cfg", JSON.stringify(cfg)); } catch (e) {}
+      applyCfg();
+      if (msg.preview) { showSub("هذا مثال على شكل الترجمة"); }
+    }
+    else if (msg.t === "test") { toast("تم الربط مع الجوال ✓"); showSub("مرحبا! الربط شغال"); }
+    else if (msg.t === "hello") { toast("الجوال متصل ✓"); }
+  }
+
+  // ---------- MQTT (two public brokers for redundancy) ----------
+  var connected = 0;
+  function updStatus() {
+    statusEl.innerHTML = connected > 0 ? "جاهز، اكتب الرمز في الجوال" : "جاري الاتصال...";
+  }
+  function connect(b) {
+    if (typeof Paho === "undefined" || !Paho.MQTT) { statusEl.innerHTML = "تعذر تحميل مكتبة الاتصال"; return; }
+    var id = "arabitv_" + code + "_" + Math.floor(Math.random() * 1e9);
+    var client = new Paho.MQTT.Client(b.host, b.port, b.path, id);
+    var isUp = false;
+    client.onMessageArrived = function (m) { handle(m.payloadString); };
+    client.onConnectionLost = function () {
+      if (isUp) { isUp = false; connected--; updStatus(); }
+      setTimeout(function () { connect(b); }, 3000);
+    };
+    client.connect({
+      useSSL: true, timeout: 10, keepAliveInterval: 30, cleanSession: true,
+      onSuccess: function () {
+        isUp = true; connected++; updStatus();
+        client.subscribe(TOPIC, { qos: 0 });
+      },
+      onFailure: function () { setTimeout(function () { connect(b); }, 5000); }
+    });
+  }
+  for (var i = 0; i < BROKERS.length; i++) { connect(BROKERS[i]); }
+
+  // ---------- Media Station X video plugin hooks ----------
+  if (typeof TVXPluginTools !== "undefined" && typeof TVXVideoPlugin !== "undefined") {
+    var started = new Date().getTime();
+    var Player = function () {
+      this.init = function () {};
+      this.ready = function () { TVXVideoPlugin.startPlayback(); };
+      this.play = function () {};
+      this.pause = function () {};
+      this.stop = function () {};
+      this.getDuration = function () { return 86400; };
+      this.getPosition = function () { return Math.floor((new Date().getTime() - started) / 1000) % 86400; };
+      this.setPosition = function () {};
+      this.setVolume = function () {};
+      this.getVolume = function () { return 100; };
+      this.setMuted = function () {};
+      this.isMuted = function () { return false; };
+      this.getSpeed = function () { return 1; };
+      this.setSpeed = function () {};
+      this.getUpdateData = function () {
+        return { position: this.getPosition(), duration: this.getDuration(), speed: 1 };
+      };
+    };
+    TVXPluginTools.onReady(function () {
+      TVXVideoPlugin.setupPlayer(new Player());
+      TVXVideoPlugin.init();
+    });
+  }
+})();
+</script>
+</body>
+</html>
