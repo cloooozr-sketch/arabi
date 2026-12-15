@@ -1,0 +1,507 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<title>عربي - اللابتوب</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Tajawal:wght@400;500;700&display=swap">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/paho-mqtt/1.0.1/mqttws31.min.js"></script>
+<style>
+  :root { --bg:#0e1117; --card:#171b24; --line:#2a3040; --text:#e8ebf2; --muted:#8b93a7; --acc:#2f9e62; --bad:#d64545; --warn:#d9a12b; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font-family:"Tajawal",Tahoma,sans-serif; font-size:15px; }
+  header { padding:14px 20px; display:flex; align-items:center; justify-content:space-between; border-bottom:1px solid var(--line); }
+  header h1 { font-size:20px; margin:0; }
+  .dot { width:10px; height:10px; border-radius:50%; background:var(--bad); display:inline-block; margin-inline-start:6px; }
+  .dot.on { background:var(--acc); }
+  main { display:grid; grid-template-columns: 340px 1fr; gap:14px; padding:14px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:12px; padding:14px; margin-bottom:12px; }
+  .card h2 { font-size:14px; margin:0 0 10px; color:var(--muted); font-weight:500; }
+  label { display:block; font-size:13px; color:var(--muted); margin:10px 0 4px; }
+  input, select { width:100%; background:#0b0e14; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px 10px; font-size:15px; font-family:inherit; }
+  input.code { letter-spacing:6px; text-align:center; font-size:20px; direction:ltr; }
+  input[type=range] { padding:0; }
+  .row { display:flex; gap:8px; } .row > * { flex:1; }
+  button { font-family:inherit; font-size:15px; border:0; border-radius:8px; padding:11px; color:#fff; background:#2b3446; width:100%; margin-top:10px; cursor:pointer; }
+  button.primary { background:var(--acc); font-weight:700; }
+  button.stop { background:var(--bad); font-weight:700; }
+  button:disabled { opacity:.5; cursor:default; }
+  .hint { font-size:12.5px; color:var(--muted); line-height:1.7; margin-top:6px; }
+  .pill { display:inline-block; padding:2px 8px; border-radius:20px; font-size:12px; background:#2b3446; }
+  .pill.ok { background:#1d5c3b; } .pill.warn { background:#6b5418; }
+  #stage { position:relative; background:#000; border-radius:10px; overflow:hidden; aspect-ratio:16/9; }
+  #stage canvas { position:absolute; inset:0; width:100%; height:100%; }
+  #empty { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; color:var(--muted); text-align:center; padding:20px; line-height:1.8; }
+  .stats { display:flex; flex-wrap:wrap; gap:14px; font-size:13px; color:var(--muted); margin-top:10px; }
+  .stats b { color:var(--text); }
+  #log { font-size:13px; color:var(--warn); margin-top:8px; min-height:1.2em; }
+  #lines { margin-top:10px; max-height:240px; overflow:auto; font-size:14px; }
+  #lines div { padding:6px 0; border-bottom:1px solid var(--line); }
+  #lines .en { direction:ltr; text-align:left; color:var(--muted); font-size:12.5px; }
+  code { background:#0b0e14; padding:2px 6px; border-radius:5px; direction:ltr; display:inline-block; }
+  .hidden { display:none !important; }
+  a { color:#6fb6ff; }
+</style>
+</head>
+<body>
+<header>
+  <h1>ترجمة الشاشة كاملة — اللابتوب</h1>
+  <div style="font-size:13px;color:var(--muted)">التلفزيون<span class="dot" id="connDot"></span></div>
+</header>
+<main>
+  <section>
+    <div class="card">
+      <h2>١. الربط</h2>
+      <label>رمز التلفزيون</label>
+      <input id="code" class="code" inputmode="numeric" maxlength="6" placeholder="000000">
+      <label>مفتاح Gemini</label>
+      <input id="key" type="password" autocomplete="off" placeholder="AIza...">
+      <div class="row"><button id="btnTest">تجربة الربط</button><button id="btnSave">حفظ</button></div>
+    </div>
+
+    <div class="card">
+      <h2>٢. التشغيل</h2>
+      <div>قارئ النصوص: <span id="ocrPill" class="pill">...</span></div>
+      <div class="hint" id="ocrHint"></div>
+      <label>وش أترجم</label>
+      <select id="scope">
+        <option value="all">كل النصوص على الشاشة</option>
+        <option value="subs">الترجمة (أسفل الشاشة) بس</option>
+      </select>
+      <button id="btnShare" class="primary">اختر نافذة Remote Play</button>
+      <button id="btnRun" disabled>ابدأ الترجمة</button>
+      <div id="log"></div>
+    </div>
+
+    <div class="card">
+      <h2>إعدادات</h2>
+      <label>اللهجة</label>
+      <select id="dialect">
+        <option value="saudi">عامية سعودية</option>
+        <option value="gulf">عامية خليجية</option>
+        <option value="msa">فصحى</option>
+      </select>
+      <label>حجم الخط على التلفزيون: <span id="scaleV"></span>×</label>
+      <input id="scale" type="range" min="0.6" max="2" step="0.1">
+      <label>تعتيم خلفية النص: <span id="bgV"></span></label>
+      <input id="bg" type="range" min="0" max="1" step="0.05">
+      <button id="btnCfg">طبّق على التلفزيون</button>
+      <label>موديل Gemini (اتركه فاضي للتلقائي)</label>
+      <input id="model" placeholder="تلقائي" style="direction:ltr">
+    </div>
+  </section>
+
+  <section>
+    <div class="card">
+      <div id="stage">
+        <canvas id="view"></canvas>
+        <div id="empty">اضغط «اختر نافذة Remote Play» واختر نافذة PS Remote Play من تبويب «نافذة»</div>
+      </div>
+      <div class="stats">
+        <span>سرعة القراءة: <b id="sOcr">—</b></span>
+        <span>سرعة الترجمة: <b id="sTr">—</b></span>
+        <span>نصوص معروضة: <b id="sShown">0</b></span>
+        <span>محفوظة: <b id="sCache">0</b></span>
+        <span id="modelName"></span>
+      </div>
+      <div id="lines"></div>
+    </div>
+  </section>
+</main>
+
+<script>
+// ================= storage / ui =================
+const S = {
+  get(k, d) { try { const v = localStorage.getItem('arabi_' + k); return v === null ? d : JSON.parse(v); } catch { return d; } },
+  set(k, v) { try { localStorage.setItem('arabi_' + k, JSON.stringify(v)); } catch {} }
+};
+const $ = id => document.getElementById(id);
+const log = t => { $('log').textContent = t || ''; };
+const st = {
+  code: S.get('code', ''), key: S.get('key', ''), dialect: S.get('dialect', 'saudi'),
+  scale: S.get('scale', 1), bg: S.get('bg', 0.8), model: S.get('model', ''), scope: S.get('scope', 'all')
+};
+$('code').value = st.code; $('key').value = st.key; $('dialect').value = st.dialect; $('scale').value = st.scale;
+$('bg').value = st.bg; $('model').value = st.model; $('scope').value = st.scope;
+const showVals = () => { $('scaleV').textContent = $('scale').value; $('bgV').textContent = $('bg').value; };
+showVals(); ['scale', 'bg'].forEach(id => $(id).addEventListener('input', showVals));
+['dialect', 'model', 'scope'].forEach(id => $(id).addEventListener('change', () => {
+  st[id] = $(id).value.trim(); S.set(id, st[id]);
+  if (id === 'dialect') { cache.clear(); $('sCache').textContent = 0; }
+  if (id === 'model') chosenModel = null;
+}));
+
+// ================= MQTT relay to the TV =================
+const BROKERS = [
+  { host: 'broker.hivemq.com', port: 8884, path: '/mqtt' },
+  { host: 'broker.emqx.io', port: 8084, path: '/mqtt' }
+];
+const clients = [];
+const updDot = () => $('connDot').classList.toggle('on', clients.some(c => c.up));
+function reconnect(c) {
+  try {
+    c.client.connect({ useSSL: true, timeout: 10, keepAliveInterval: 30, cleanSession: true,
+      onSuccess: () => { c.up = true; updDot(); }, onFailure: () => setTimeout(() => reconnect(c), 5000) });
+  } catch { setTimeout(() => reconnect(c), 5000); }
+}
+BROKERS.forEach(b => {
+  const c = { up: false, client: new Paho.MQTT.Client(b.host, b.port, b.path, 'arabipc_' + Math.floor(Math.random() * 1e9)) };
+  c.client.onConnectionLost = () => { c.up = false; updDot(); setTimeout(() => reconnect(c), 3000); };
+  clients.push(c); reconnect(c);
+});
+let seq = 0;
+function send(obj) {
+  if (!/^\d{6}$/.test(st.code)) { log('اكتب رمز التلفزيون أول'); return false; }
+  obj.id = Date.now().toString(36) + '-' + (seq++);
+  const payload = JSON.stringify(obj); let n = 0;
+  for (const c of clients) if (c.up) {
+    try { const m = new Paho.MQTT.Message(payload); m.destinationName = 'arabi-tv/' + st.code; c.client.send(m); n++; } catch {}
+  }
+  if (!n) log('ما فيه اتصال بسيرفر الربط، تأكد من النت');
+  return n > 0;
+}
+$('btnSave').onclick = () => { st.code = $('code').value.trim(); st.key = $('key').value.trim(); S.set('code', st.code); S.set('key', st.key); candidates = null; log('انحفظ ✓'); send({ t: 'hello' }); };
+$('btnTest').onclick = () => { st.code = $('code').value.trim(); S.set('code', st.code); if (send({ t: 'test' })) log('انرسلت رسالة تجربة، لازم تطلع على التلفزيون'); };
+$('btnCfg').onclick = () => {
+  st.scale = +$('scale').value; st.bg = +$('bg').value; S.set('scale', st.scale); S.set('bg', st.bg);
+  send({ t: 'cfg', scale: st.scale, bg: st.bg, preview: true }); lastSceneSig = '';
+};
+
+// ================= text reader (OCR) =================
+// Fast path: Chrome's TextDetector, which on Windows uses the built-in Windows OCR.
+let detector = null, ocrMode = 'ai';
+async function initOcr() {
+  if ('TextDetector' in window) {
+    try {
+      detector = new TextDetector();
+      const c = document.createElement('canvas'); c.width = 400; c.height = 80;
+      const x = c.getContext('2d'); x.fillStyle = '#000'; x.fillRect(0, 0, 400, 80);
+      x.fillStyle = '#fff'; x.font = 'bold 40px Arial'; x.fillText('Hello world', 20, 55);
+      const r = await detector.detect(c);
+      if (r && r.length && /hello/i.test(r.map(b => b.rawValue).join(' '))) ocrMode = 'fast';
+    } catch { detector = null; }
+  }
+  if (ocrMode === 'fast') {
+    $('ocrPill').textContent = 'سريع (ويندوز) ✓'; $('ocrPill').className = 'pill ok';
+    $('ocrHint').textContent = 'يقرأ الشاشة داخل اللابتوب بدون نت، وGemini يترجم بس.';
+  } else {
+    $('ocrPill').textContent = 'Gemini (أبطأ)'; $('ocrPill').className = 'pill warn';
+    $('ocrHint').innerHTML = 'عشان القراءة السريعة: افتح <code>chrome://flags/#enable-experimental-web-platform-features</code> في Chrome، وخلّه Enabled، واضغط Relaunch، وبعدها ارجع لهالصفحة.';
+  }
+}
+initOcr();
+
+// ================= capture =================
+const view = $('view'), vctx = view.getContext('2d');
+const video = document.createElement('video'); video.muted = true; video.playsInline = true;
+let stream = null, content = null; // content = the game picture area inside the captured window (without black bars)
+$('btnShare').onclick = async () => {
+  try {
+    stream = await navigator.mediaDevices.getDisplayMedia({ video: { frameRate: 10, displaySurface: 'window' }, audio: false });
+    video.srcObject = stream; await video.play();
+    stream.getVideoTracks()[0].addEventListener('ended', () => { if (running) toggleRun(); $('empty').classList.remove('hidden'); $('btnRun').disabled = true; });
+    $('empty').classList.add('hidden'); $('btnRun').disabled = false; content = null;
+    log('');
+    requestAnimationFrame(drawView);
+  } catch (e) { log('ما تم اختيار نافذة: ' + e.message); }
+};
+
+// Find where the game picture is inside the frame (Remote Play adds black bars when the window ratio differs).
+function findContent(c) {
+  const w = c.width, h = c.height, x = c.getContext('2d', { willReadFrequently: true });
+  const d = x.getImageData(0, 0, w, h).data;
+  const lum = (i) => d[i] + d[i + 1] + d[i + 2];
+  const rowOn = (y) => { let s = 0; for (let xx = 0; xx < w; xx += 8) s += lum((y * w + xx) * 4); return s / (w / 8) > 30; };
+  const colOn = (xx) => { let s = 0; for (let y = 0; y < h; y += 8) s += lum((y * w + xx) * 4); return s / (h / 8) > 30; };
+  let t = 0, b = h - 1, l = 0, r = w - 1;
+  while (t < h / 3 && !rowOn(t)) t++;
+  while (b > h * 2 / 3 && !rowOn(b)) b--;
+  while (l < w / 3 && !colOn(l)) l++;
+  while (r > w * 2 / 3 && !colOn(r)) r--;
+  // Real letterbox bars are symmetric; a dark game scene usually is not. Otherwise use the full frame.
+  if (Math.abs(t - (h - 1 - b)) > h * 0.03) { t = 0; b = h - 1; }
+  if (Math.abs(l - (w - 1 - r)) > w * 0.03) { l = 0; r = w - 1; }
+  return { x: l, y: t, w: r - l + 1, h: b - t + 1 };
+}
+
+const frame = document.createElement('canvas');
+function grab() {
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (!vw) return null;
+  if (frame.width !== vw || frame.height !== vh) { frame.width = vw; frame.height = vh; content = null; }
+  frame.getContext('2d', { willReadFrequently: true }).drawImage(video, 0, 0);
+  return frame;
+}
+
+// ================= Gemini =================
+let chosenModel = null, candidates = null; const benched = {};
+async function loadCandidates() {
+  const fb = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
+  try {
+    const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': st.key } });
+    const j = await r.json();
+    const names = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace('models/', ''));
+    const ver = n => { const m = /^gemini-(\d+(?:\.\d+)?)-/.exec(n); return m ? parseFloat(m[1]) : 0; };
+    const g = re => names.filter(n => re.test(n)).sort((a, b) => ver(b) - ver(a));
+    const list = [...g(/^gemini-[\d.]+-flash-lite$/), ...g(/^gemini-[\d.]+-flash$/)];
+    for (const f of fb) if (names.includes(f) && !list.includes(f)) list.push(f);
+    candidates = list.length ? list : fb;
+  } catch { candidates = fb; }
+}
+async function pickModel() {
+  if (st.model) return st.model;
+  if (!candidates) await loadCandidates();
+  const now = Date.now();
+  chosenModel = candidates.find(m => !(benched[m] > now)) || candidates[0];
+  $('modelName').textContent = chosenModel; return chosenModel;
+}
+async function gemini(parts) {
+  for (let tries = 0; ; tries++) {
+    const model = await pickModel();
+    const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': st.key },
+      body: JSON.stringify({ contents: [{ role: 'user', parts }], generationConfig: { temperature: 0.2, responseMimeType: 'application/json' } })
+    });
+    const j = await r.json().catch(() => ({}));
+    if (r.ok) {
+      let txt = ((j.candidates || [])[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
+      txt = txt.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
+      return JSON.parse(txt);
+    }
+    const msg = (j.error && j.error.message) || ('HTTP ' + r.status);
+    if (!st.model && (r.status === 429 || r.status === 404 || r.status >= 500) && tries < (candidates ? candidates.length : 3)) {
+      benched[model] = Date.now() + (r.status === 404 ? 3600000 : 60000); continue;
+    }
+    const e = new Error(msg); e.status = r.status; throw e;
+  }
+}
+const DIALECTS = {
+  saudi: 'Saudi colloquial Arabic (natural everyday Saudi dialect, like a Saudi gamer speaks)',
+  gulf: 'Gulf colloquial Arabic (Khaleeji)',
+  msa: 'Modern Standard Arabic, simple and natural like professional game localisation'
+};
+const recentContext = [];
+async function translateBatch(texts) {
+  const prompt =
+`You translate on-screen text from the video game Grand Theft Auto into ${DIALECTS[st.dialect] || DIALECTS.saudi}.
+The input lines come from OCR, so they may contain small OCR mistakes: fix them silently.
+Rules: dialogue keeps its tone and slang; menu items, objectives and button hints stay short; keep proper names (people, places, brands) in Arabic letters; a leading speaker name like "LUCIA:" becomes the Arabic name with a colon.
+If an item is OCR garbage, random letters, or only numbers/symbols, return "" for it.
+Recent dialogue for context (do not translate): ${JSON.stringify(recentContext.slice(-4))}
+Input (JSON array): ${JSON.stringify(texts)}
+Reply with a JSON array of exactly ${texts.length} Arabic strings, same order.`;
+  const out = await gemini([{ text: prompt }]);
+  if (!Array.isArray(out)) throw new Error('رد غير متوقع من Gemini');
+  return texts.map((_, i) => (typeof out[i] === 'string' ? out[i].trim() : ''));
+}
+// Slow path: Gemini reads and translates the whole picture, returning boxes.
+async function readAndTranslateImage(canvas) {
+  const b64 = canvas.toDataURL('image/jpeg', 0.75).split(',')[1];
+  const prompt =
+`This is a frame from the video game Grand Theft Auto. Find every piece of readable English text that matters to the player: subtitles/dialogue, menus, objectives, phone messages, notifications, signs only if large and important. Ignore tiny HUD numbers and the minimap.
+For each item return {"box_2d":[ymin,xmin,ymax,xmax] normalised 0-1000, "en": exact text, "ar": translation into ${DIALECTS[st.dialect] || DIALECTS.saudi}}. Merge lines that belong to the same paragraph into one item.
+Reply with a JSON array only (empty array if there is no text).`;
+  const out = await gemini([{ inline_data: { mime_type: 'image/jpeg', data: b64 } }, { text: prompt }]);
+  return (Array.isArray(out) ? out : []).filter(o => o && o.box_2d && o.ar).map(o => {
+    const [y0, x0, y1, x1] = o.box_2d.map(Number);
+    return { x: x0 / 1000, y: y0 / 1000, w: (x1 - x0) / 1000, h: (y1 - y0) / 1000, en: o.en || '', ar: o.ar };
+  });
+}
+
+// ================= text blocks + translation cache =================
+const norm = s => s.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+function similar(a, b) { // 0..1, Levenshtein ratio
+  if (a === b) return 1; const la = a.length, lb = b.length;
+  if (!la || !lb || Math.abs(la - lb) / Math.max(la, lb) > 0.25) return 0;
+  let prev = new Array(lb + 1); for (let j = 0; j <= lb; j++) prev[j] = j;
+  for (let i = 1; i <= la; i++) {
+    const cur = [i];
+    for (let j = 1; j <= lb; j++) cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    prev = cur;
+  }
+  return 1 - prev[lb] / Math.max(la, lb);
+}
+const cache = new Map();   // normalised english -> arabic ('' = ignore)
+const cacheKeys = [];      // recent keys for fuzzy lookup
+function lookup(key) {
+  if (cache.has(key)) return { key, ar: cache.get(key) };
+  for (let i = cacheKeys.length - 1, n = 0; i >= 0 && n < 150; i--, n++) {
+    if (similar(key, cacheKeys[i]) >= 0.85) return { key: cacheKeys[i], ar: cache.get(cacheKeys[i]) };
+  }
+  return null;
+}
+function remember(key, ar) {
+  if (!cache.has(key)) { cacheKeys.push(key); if (cacheKeys.length > 3000) cache.delete(cacheKeys.shift()); }
+  cache.set(key, ar); $('sCache').textContent = cache.size;
+}
+const looksLikeText = s => {
+  const letters = (s.match(/[A-Za-z]/g) || []).length;
+  return letters >= 3 && /[A-Za-z]{3,}/.test(s) && letters / s.replace(/\s/g, '').length > 0.6;
+};
+// Merge OCR lines that belong to the same block (e.g. a two-line subtitle).
+function mergeLines(lines) {
+  lines.sort((a, b) => a.y - b.y);
+  const blocks = [];
+  for (const l of lines) {
+    const b = blocks.find(b => {
+      const gap = l.y - (b.y + b.h), lh = Math.min(l.h, b.lastH);
+      const overlap = Math.min(b.x + b.w, l.x + l.w) - Math.max(b.x, l.x);
+      const centred = Math.abs((b.x + b.w / 2) - (l.x + l.w / 2)) < Math.max(b.w, l.w) * 0.35;
+      return gap > -lh * 0.3 && gap < lh * 0.9 && Math.abs(l.h - b.lastH) < lh * 0.5 && (overlap > 0 && (centred || Math.abs(b.x - l.x) < lh));
+    });
+    if (b) {
+      const x0 = Math.min(b.x, l.x), y0 = Math.min(b.y, l.y), x1 = Math.max(b.x + b.w, l.x + l.w), y1 = Math.max(b.y + b.h, l.y + l.h);
+      Object.assign(b, { x: x0, y: y0, w: x1 - x0, h: y1 - y0, text: b.text + ' ' + l.text, lastH: l.h, n: b.n + 1 });
+    } else blocks.push({ ...l, lastH: l.h, n: 1 });
+  }
+  return blocks;
+}
+
+// ================= main loop =================
+let running = false, wakeLock = null, pendingSeen = new Map(), inflight = false, lastSceneSig = '', lastSceneAt = 0;
+let shown = [];       // blocks currently shown on the TV
+let aiBusy = false, lastAi = 0;
+
+async function stepFast() {
+  const f = grab(); if (!f) return;
+  if (!content || Math.random() < 0.02) content = findContent(f);
+  const t0 = performance.now();
+  let raw;
+  try { raw = await detector.detect(f); } catch (e) { log('خطأ في القراءة: ' + e.message); return; }
+  $('sOcr').textContent = Math.round(performance.now() - t0) + 'ms';
+  const C = content;
+  let lines = raw.map(r => ({
+    x: (r.boundingBox.x - C.x) / C.w, y: (r.boundingBox.y - C.y) / C.h,
+    w: r.boundingBox.width / C.w, h: r.boundingBox.height / C.h, text: (r.rawValue || '').trim()
+  })).filter(l => l.text && l.h > 0.012 && l.h < 0.2);
+  if (st.scope === 'subs') lines = lines.filter(l => l.y > 0.6);
+  const blocks = mergeLines(lines).filter(b => looksLikeText(b.text));
+
+  const visible = [], toTranslate = [];
+  const nowSeen = new Map();
+  for (const b of blocks) {
+    const key = norm(b.text); if (!key) continue;
+    const hit = lookup(key);
+    if (hit) { if (hit.ar) visible.push({ ...b, ar: hit.ar, key: hit.key }); continue; }
+    const count = (pendingSeen.get(key) || 0) + 1; nowSeen.set(key, count);
+    if (count >= 2) toTranslate.push({ key, text: b.text }); // seen twice in a row: text is stable, not mid-fade
+  }
+  pendingSeen = nowSeen;
+  pushScene(visible);
+  if (toTranslate.length && !inflight) translatePending(toTranslate.slice(0, 12));
+}
+
+async function translatePending(items) {
+  inflight = true; const t0 = performance.now();
+  try {
+    const ars = await translateBatch(items.map(i => i.text));
+    items.forEach((it, i) => {
+      remember(it.key, ars[i]);
+      if (ars[i]) { addLine(it.text, ars[i]); if (it.text.length > 25) { recentContext.push(it.text); if (recentContext.length > 8) recentContext.shift(); } }
+    });
+    $('sTr').textContent = Math.round(performance.now() - t0) + 'ms'; log('');
+  } catch (e) {
+    log(e.status === 429 ? 'وصلت الحد المجاني لكل الموديلات، أحاول بعد شوي' : 'خطأ في الترجمة: ' + e.message);
+    await new Promise(r => setTimeout(r, e.status === 429 ? 10000 : 2000));
+  } finally { inflight = false; }
+}
+
+async function stepAi() {
+  if (aiBusy || Date.now() - lastAi < 2500) return;
+  const f = grab(); if (!f) return;
+  if (!content || Math.random() < 0.1) content = findContent(f);
+  const C = content, c = document.createElement('canvas');
+  const sc = Math.min(1, 1280 / C.w); c.width = Math.round(C.w * sc); c.height = Math.round(C.h * sc);
+  c.getContext('2d').drawImage(f, C.x, C.y, C.w, C.h, 0, 0, c.width, c.height);
+  aiBusy = true; lastAi = Date.now(); const t0 = performance.now();
+  try {
+    let items = await readAndTranslateImage(c);
+    if (st.scope === 'subs') items = items.filter(i => i.y > 0.6);
+    $('sTr').textContent = Math.round(performance.now() - t0) + 'ms'; $('sOcr').textContent = 'Gemini';
+    items.forEach(i => { const k = norm(i.en); if (k && !cache.has(k)) { remember(k, i.ar); addLine(i.en, i.ar); } });
+    pushScene(items.map(i => ({ ...i, key: norm(i.en) })));
+    log('');
+  } catch (e) { log(e.status === 429 ? 'وصلت الحد المجاني، أحاول بعد شوي' : 'خطأ: ' + e.message); }
+  finally { aiBusy = false; }
+}
+
+function pushScene(blocks) {
+  shown = blocks;
+  $('sShown').textContent = blocks.length;
+  const sig = blocks.map(b => b.key + '@' + Math.round(b.x * 50) + ',' + Math.round(b.y * 50)).sort().join('|');
+  const now = Date.now();
+  if (sig === lastSceneSig && now - lastSceneAt < 5000) return; // unchanged: resend only as a heartbeat
+  lastSceneSig = sig; lastSceneAt = now;
+  const r3 = v => Math.round(v * 1000) / 1000;
+  send({ t: 'scene', b: blocks.map(b => ({ x: r3(b.x), y: r3(b.y), w: r3(b.w), h: r3(b.h), ar: b.ar })) });
+}
+
+function addLine(en, ar) {
+  const d = document.createElement('div');
+  d.innerHTML = '<div></div><div class="en"></div>';
+  d.children[0].textContent = ar; d.children[1].textContent = en;
+  $('lines').prepend(d);
+  while ($('lines').children.length > 40) $('lines').lastChild.remove();
+}
+
+function drawView() {
+  if (!stream) return;
+  const vw = video.videoWidth, vh = video.videoHeight;
+  if (vw) {
+    if (view.width !== vw) { view.width = vw; view.height = vh; }
+    vctx.drawImage(video, 0, 0);
+    if (content) {
+      const C = content; vctx.lineWidth = Math.max(2, vw / 500);
+      for (const b of shown) {
+        vctx.strokeStyle = '#2f9e62';
+        vctx.strokeRect(C.x + b.x * C.w, C.y + b.y * C.h, b.w * C.w, b.h * C.h);
+      }
+    }
+  }
+  requestAnimationFrame(drawView);
+}
+
+async function loop() {
+  while (running) {
+    const t = performance.now();
+    try { if (ocrMode === 'fast') await stepFast(); else await stepAi(); } catch (e) { log('خطأ: ' + e.message); }
+    const wait = Math.max(0, (ocrMode === 'fast' ? 350 : 300) - (performance.now() - t));
+    await new Promise(r => setTimeout(r, wait));
+  }
+}
+async function toggleRun() {
+  running = !running;
+  $('btnRun').textContent = running ? 'إيقاف' : 'ابدأ الترجمة';
+  $('btnRun').className = running ? 'stop' : '';
+  if (running) {
+    st.key = $('key').value.trim(); st.code = $('code').value.trim(); S.set('key', st.key); S.set('code', st.code);
+    if (!st.key) { log('حط مفتاح Gemini واضغط حفظ'); running = false; $('btnRun').textContent = 'ابدأ الترجمة'; return; }
+    send({ t: 'hello' }); candidates = null; pickModel();
+    try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
+    loop();
+  } else {
+    try { await wakeLock?.release(); } catch {}
+    shown = []; lastSceneSig = ''; send({ t: 'scene', b: [] });
+  }
+}
+$('btnRun').onclick = toggleRun;
+
+// Debug helper: ?demo=1 feeds a synthetic frame instead of a shared window.
+if (/[?&]demo=1/.test(location.search)) {
+  const dc = document.createElement('canvas'); dc.width = 1280; dc.height = 720;
+  const dx = dc.getContext('2d');
+  let tick = 0;
+  setInterval(() => {
+    dx.fillStyle = '#3a6b8a'; dx.fillRect(0, 0, 1280, 720);
+    dx.fillStyle = '#fff'; dx.font = '30px Arial'; dx.textAlign = 'center';
+    dx.fillText(tick % 40 < 20 ? 'Hey, turn on the radio.' : 'Man, if those guys find out we are skimming,', 640, 650);
+    dx.textAlign = 'left'; dx.font = 'bold 26px Arial'; dx.fillText('Go to the marina.', 60, 80);
+    tick++;
+  }, 250);
+  stream = dc.captureStream(10); video.srcObject = stream; video.play();
+  $('empty').classList.add('hidden'); $('btnRun').disabled = false; requestAnimationFrame(drawView);
+}
+</script>
+</body>
+</html>
