@@ -257,21 +257,31 @@ function signature() {
 function diff(a, b) { if (!a || !b) return 1; let n = 0; for (let i = 0; i < a.m.length; i++) if (a.m[i] !== b.m[i]) n++; return n / a.m.length; }
 
 // ---------------- Gemini ----------------
-let chosenModel = null;
-async function pickModel() {
-  if (st.model) return st.model;
-  if (chosenModel) return chosenModel;
+// Candidate models, best first. A model that is busy (503) or missing is skipped for a while.
+let chosenModel = null, candidates = null;
+const benchedUntil = {};
+async function loadCandidates() {
+  const fallback = ['gemini-2.5-flash-lite', 'gemini-2.5-flash', 'gemini-2.0-flash'];
   try {
     const r = await fetch('https://generativelanguage.googleapis.com/v1beta/models?pageSize=200', { headers: { 'x-goog-api-key': st.key } });
     const j = await r.json();
     const names = (j.models || []).filter(m => (m.supportedGenerationMethods || []).includes('generateContent')).map(m => m.name.replace('models/', ''));
     const ver = n => { const m = /^gemini-(\d+(?:\.\d+)?)-/.exec(n); return m ? parseFloat(m[1]) : 0; };
-    const pick = re => names.filter(n => re.test(n)).sort((a, b) => ver(b) - ver(a))[0];
-    chosenModel = pick(/^gemini-[\d.]+-flash-lite$/) || pick(/^gemini-[\d.]+-flash$/) || pick(/^gemini-[\d.]+-flash-lite/) || pick(/^gemini-[\d.]+-flash/) || 'gemini-2.5-flash-lite';
-  } catch { chosenModel = 'gemini-2.5-flash-lite'; }
+    const group = re => names.filter(n => re.test(n)).sort((a, b) => ver(b) - ver(a));
+    const list = [...group(/^gemini-[\d.]+-flash-lite$/), ...group(/^gemini-[\d.]+-flash$/)];
+    for (const f of fallback) if (names.includes(f) && !list.includes(f)) list.push(f);
+    candidates = list.length ? list : fallback;
+  } catch { candidates = fallback; }
+}
+async function pickModel() {
+  if (st.model) return st.model;
+  if (!candidates) await loadCandidates();
+  const now = Date.now();
+  chosenModel = candidates.find(m => !(benchedUntil[m] > now)) || candidates[0];
   $('modelName').textContent = chosenModel;
   return chosenModel;
 }
+function benchModel(m, ms) { benchedUntil[m] = Date.now() + ms; chosenModel = null; }
 
 const DIALECTS = {
   saudi: 'Saudi colloquial Arabic (natural everyday Saudi dialect, like a Saudi gamer would speak)',
@@ -295,10 +305,16 @@ Reply with JSON only: {"en": "...", "ar": "..."}`;
   const r = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`, {
     method: 'POST', headers: { 'Content-Type': 'application/json', 'x-goog-api-key': st.key }, body: JSON.stringify(body)
   });
-  if (r.status === 429) { const e = new Error('rate'); e.rate = true; throw e; }
-  if (r.status === 404) { chosenModel = null; throw new Error('الموديل مو متوفر، بجرب غيره'); }
-  const j = await r.json();
-  if (!r.ok) throw new Error((j.error && j.error.message) || ('HTTP ' + r.status));
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) {
+    const e = new Error((j.error && j.error.message) || ('HTTP ' + r.status));
+    // busy / quota / missing model: skip this model for a while and try the next one
+    if (!st.model && (r.status === 429 || r.status === 404 || r.status >= 500)) {
+      benchModel(model, r.status === 404 ? 3600000 : 60000);
+      e.retry = true;
+    } else if (r.status === 429) e.rate = true;
+    throw e;
+  }
   let txt = ((j.candidates || [])[0]?.content?.parts || []).map(p => p.text || '').join('').trim();
   txt = txt.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim();
   const o = JSON.parse(txt);
@@ -317,7 +333,15 @@ async function doTranslate(force) {
   busy = true; lastCall = Date.now();
   const sigAtSend = signature();
   try {
-    const res = await translate(c);
+    let res, tries = 0;
+    for (;;) {
+      try { res = await translate(c); break; }
+      catch (e) {
+        if (!e.retry) throw e;
+        if (++tries >= (candidates ? candidates.length : 3)) { e.retry = false; e.rate = true; throw e; }
+        log('الموديل مزحوم، أجرب موديل ثاني...');
+      }
+    }
     lastSig = sigAtSend;
     if (!res.en) {
       if (!shownEmpty) { send({ t: 'clear' }); shownEmpty = true; }
@@ -333,7 +357,7 @@ async function doTranslate(force) {
       log('');
     }
   } catch (e) {
-    if (e.rate) { pauseUntil = Date.now() + 15000; log('وصلت حد الطلبات المجاني، بوقف ١٥ ثانية وأكمل'); }
+    if (e.rate) { pauseUntil = Date.now() + 15000; log('كل الموديلات مزحومة أو وصلت الحد المجاني، بوقف ١٥ ثانية وأكمل'); }
     else log('خطأ: ' + e.message);
   } finally { busy = false; }
 }
@@ -359,7 +383,7 @@ $('btnRun').onclick = async () => {
   $('btnRun').className = running ? 'stop' : 'primary';
   if (running) {
     st.key = $('key').value.trim(); st.code = $('code').value.trim(); S.set('key', st.key); S.set('code', st.code);
-    lastSig = null; prevSig = null; send({ t: 'hello' });
+    lastSig = null; prevSig = null; candidates = null; send({ t: 'hello' });
     try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {}
     pickModel(); tick();
   } else {
